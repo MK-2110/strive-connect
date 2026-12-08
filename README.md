@@ -59,8 +59,7 @@ webtest/      Web Bluetooth page for trying commands from Chrome
 
 ## How it was built
 Read the watch's services first, learned the protocol family from
-[Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge), tried commands with Web Bluetooth, then built the app,
-with Claude Code as an AI pair programmer.
+[Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge), tried commands with Web Bluetooth, then built the app.
 
 ## Credits
 Protocol knowledge comes from the open-source [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) (AGPL-3.0)
