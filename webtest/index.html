@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strive web test</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;font-family:system-ui,sans-serif;background:#0B1220;color:#E6EDF7;padding:16px;max-width:760px;margin-inline:auto}
+  h1{font-size:22px;margin:0 0 4px} .muted{color:#98A6BD;font-size:13px}
+  .card{background:#131C2E;border-radius:16px;padding:14px;margin:12px 0}
+  button{background:#1C2640;color:#E6EDF7;border:0;border-radius:12px;padding:12px 14px;font-size:14px;font-weight:600;cursor:pointer;margin:4px 4px 4px 0}
+  button.p{background:#22D3EE;color:#04222A} button:disabled{opacity:.4;cursor:not-allowed}
+  input[type=number]{width:70px;padding:10px;border-radius:10px;border:1px solid #2A3550;background:#0B1220;color:#E6EDF7}
+  #log{font:12px ui-monospace,monospace;white-space:pre-wrap;background:#0B1220;border-radius:12px;padding:10px;height:320px;overflow:auto}
+  .ok{color:#4ADE80} .bad{color:#F87171} .warn{color:#FBBF24}
+</style>
+</head>
+<body>
+<h1>Strive web test</h1>
+<div class="muted">Talks to your watch straight from Chrome (Web Bluetooth). Close the phone app / forget the watch on the phone first. Same commands and allow-list as the Android app. Experimental.</div>
+
+<div class="card">
+  <button class="p" id="connect">Connect to watch</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <label class="muted"><input type="checkbox" id="all"> show all devices in the chooser</label>
+  <div id="status" class="muted">not connected</div>
+</div>
+
+<div class="card">
+  <b>Read (safe)</b><br>
+  <button data-a="info" disabled>Battery + firmware</button>
+  <button data-a="steps" disabled>Steps raw (FEE1)</button>
+  <button data-a="faceq" disabled>Current face</button>
+  <button data-a="facesup" disabled>Supported faces?</button>
+  <button data-a="tsq" disabled>Time format value</button>
+  <button data-a="sleep" disabled>Sleep</button>
+</div>
+
+<div class="card">
+  <b>Time</b><br>
+  <button class="p" data-a="time" disabled>Sync time now</button>
+  <button data-a="ts24" disabled>Set 24-hour</button>
+  <button data-a="ts12" disabled>Set 12-hour</button>
+  <div class="muted">If 12/24 comes out reversed, tick: <label><input type="checkbox" id="swap"> swap meaning</label></div>
+</div>
+
+<div class="card">
+  <b>Watch face</b> (built-in number)<br>
+  <input type="number" id="face" min="1" max="9" value="2">
+  <button data-a="faceset" disabled>Show this face</button>
+</div>
+
+<div class="card">
+  <b>Health</b><br>
+  <button data-a="hr1" disabled>Heart rate start</button><button data-a="hr0" disabled>Stop</button>
+  <button data-a="o21" disabled>SpO2 start</button><button data-a="o20" disabled>Stop</button>
+  <button data-a="msg" disabled>Send test message</button>
+</div>
+
+<div class="card">
+  <b>Background photo</b> <span class="muted">(watch draws its own clock on top; applies to face 1)</span><br>
+  <input type="file" id="bgfile" accept="image/*"><br>
+  <div class="muted">Zoom <input type="range" id="bgz" min="1" max="3" step="0.05" value="1"> &nbsp; Left/right <input type="range" id="bgx" min="-1" max="1" step="0.05" value="0"> &nbsp; Up/down <input type="range" id="bgy" min="-1" max="1" step="0.05" value="0"></div>
+  <canvas id="bgprev" width="240" height="296" style="width:240px;height:296px;border-radius:44px;margin:8px 0;background:#000"></canvas>
+  <canvas id="bgthumb" width="140" height="163" style="display:none"></canvas>
+  <div class="muted" id="bginfo">Choose a photo. The preview shows exactly what is sent (240x296, 16-bit colour).</div>
+  <button class="p" id="bgsend" disabled>Send photo to watch</button>
+  <button id="bgcancel" disabled>Cancel</button>
+  <progress id="bgprog" value="0" max="1" style="width:100%"></progress>
+</div>
+
+<div class="card"><b>Log</b> <button id="clear">Clear</button><div id="log"></div></div>
+
+<script>
+const U = s => `0000${s}-0000-1000-8000-00805f9b34fb`;
+const CMD = {TIME:0x31, SLEEP:0x32, SET_TS:0x17, Q_TS:0x27, SET_FACE:0x19, Q_FACE:0x29, Q_SUP:0x84, MSG:0x41, SPO2:0x6B, HR:0x6D};
+const ALLOWED = new Set(Object.values(CMD));
+const $ = id => document.getElementById(id);
+const hex = b => [...new Uint8Array(b.buffer ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : b)].map(x => x.toString(16).padStart(2,'0')).join(' ').toUpperCase();
+function log(t, c=''){ const d=document.createElement('div'); d.className=c; d.textContent=new Date().toLocaleTimeString()+'  '+t; $('log').appendChild(d); $('log').scrollTop=1e9; }
+let dev, server, svc, wr, nt, ts24=0, buf=[];
+
+function frame(cmd, payload=[]){ if(!ALLOWED.has(cmd)) throw new Error('command not on allow-list'); const size=5+payload.length; return Uint8Array.from([0xFE,0xEA,(size>>8)+0x20,size&255,cmd,...payload]); }
+async function send(cmd, payload=[]){
+  const f = frame(cmd, payload);
+  for(let i=0;i<f.length;i+=20){ await wr.writeValueWithoutResponse(f.slice(i,i+20)); }
+  log('→ '+hex(f));
+}
+function onNotify(ev){
+  const v = new Uint8Array(ev.target.value.buffer); buf.push(...v);
+  while(true){
+    const s = buf.findIndex((x,i)=>x===0xFE&&buf[i+1]===0xEA); if(s<0){buf=[];break;} if(s>0) buf=buf.slice(s);
+    if(buf.length<5) break; const size=((buf[2]-0x20)<<8)|buf[3]; if(size<5||size>4000){buf=buf.slice(2);continue;} if(buf.length<size) break;
+    const cmd=buf[4], p=buf.slice(5,size); buf=buf.slice(size);
+    log(`← cmd 0x${cmd.toString(16).toUpperCase()}  ${p.map(x=>x.toString(16).padStart(2,'0')).join(' ')||'(empty)'}`, 'ok');
+    if(cmd===CMD.HR&&p[0]) log(`   heart rate ${p[0]} bpm (compare with the watch screen)`, 'warn');
+    if(cmd===CMD.SPO2&&p[0]) log(`   SpO2 ${p[0]} % (compare with the watch screen)`, 'warn');
+    if(cmd===CMD.Q_FACE) log(`   current face number ${p[0]}`, 'warn');
+    if(cmd===CMD.Q_TS) log(`   time format value ${p[0]}`, 'warn');
+    if(cmd===CMD.SLEEP&&p.length%3===0){ const n=['Awake','Light','Deep','REM']; for(let i=0;i<p.length;i+=3) log(`   ${n[p[i]]??'type '+p[i]} from ${p[i+1]}:${String(p[i+2]).padStart(2,'0')}`,'warn'); }
+  }
+}
+function enable(on){ document.querySelectorAll('[data-a]').forEach(b=>b.disabled=!on); $('disconnect').disabled=!on; }
+
+$('connect').onclick = async () => {
+  try{
+    if(!navigator.bluetooth){ log('This browser has no Web Bluetooth. Use Chrome or Edge.', 'bad'); return; }
+    const opt={optionalServices:[0x1800,0x180a,0x180f,0x180d,0xfeea]};
+    dev = await navigator.bluetooth.requestDevice($('all').checked ? {acceptAllDevices:true, ...opt} : {filters:[{namePrefix:'Strive'}], ...opt});
+    dev.addEventListener('gattserverdisconnected',()=>{ log('disconnected','bad'); $('status').textContent='not connected'; enable(false); });
+    $('status').textContent='connecting...'; server = await dev.gatt.connect();
+    svc = await server.getPrimaryService(U('feea'));
+    wr = await svc.getCharacteristic(U('fee2')); nt = await svc.getCharacteristic(U('fee3'));
+    await nt.startNotifications(); nt.addEventListener('characteristicvaluechanged', onNotify);
+    $('status').textContent='connected: '+(dev.name||'?'); log('connected, notifications on FEE3','ok'); enable(true);
+  }catch(e){ log('connect failed: '+e.message,'bad'); $('status').textContent='not connected'; }
+};
+$('disconnect').onclick = () => { dev?.gatt.disconnect(); };
+$('clear').onclick = () => { $('log').textContent=''; };
+
+const act = {
+  async info(){
+    try{ const b=await (await (await server.getPrimaryService(0x180f)).getCharacteristic(0x2a19)).readValue(); log(`battery ${b.getUint8(0)} %`,'ok'); }catch(e){log('battery: '+e.message,'bad');}
+    try{ const s=await server.getPrimaryService(0x180a); for(const [n,u] of [['manufacturer',0x2a29],['software',0x2a28]]){ const v=await (await s.getCharacteristic(u)).readValue(); log(`${n}: ${new TextDecoder().decode(v)}`,'ok'); } }catch(e){log('device info: '+e.message,'bad');}
+  },
+  async steps(){ const v=await (await svc.getCharacteristic(U('fee1'))).readValue(); const u=o=>v.getUint8(o)|v.getUint8(o+1)<<8|v.getUint8(o+2)<<16; log(`FEE1 raw ${hex(v)} -> values ${u(0)}, ${u(3)}, ${u(6)} (compare with the watch step count to see which is steps)`,'warn'); },
+  faceq(){ return send(CMD.Q_FACE); }, facesup(){ return send(CMD.Q_SUP); }, tsq(){ return send(CMD.Q_TS); }, sleep(){ return send(CMD.SLEEP); },
+  time(){ const now=Date.now()/1000|0, off=-new Date().getTimezoneOffset()*60; const t=(now+off-8*3600)>>>0; log(`local ${new Date().toString()}`); return send(CMD.TIME,[t>>>24&255,t>>>16&255,t>>>8&255,t&255,8]); },
+  ts24(){ return send(CMD.SET_TS,[$('swap').checked?1:0]); }, ts12(){ return send(CMD.SET_TS,[$('swap').checked?0:1]); },
+  faceset(){ return send(CMD.SET_FACE,[+$('face').value]); },
+  hr1(){ return send(CMD.HR,[0]); }, hr0(){ return send(CMD.HR,[255]); }, o21(){ return send(CMD.SPO2,[0]); }, o20(){ return send(CMD.SPO2,[255]); },
+  msg(){ return send(CMD.MSG,[11,...new TextEncoder().encode('Strive web:Test message')]); },
+};
+// ---- Background photo: 240x296 + 140x163, RGB565 big-endian (format from the DaFbc converter), sequence from DaFup ----
+let bgImg=null, bgBin=null, bgCancel=false;
+function raw(cmd, payload=[]){ const size=5+payload.length; return Uint8Array.from([0xFE,0xEA,(size>>8)+0x20,size&255,cmd,...payload]); }
+function drawBg(){
+  if(!bgImg) return; const c=$('bgprev'), x=c.getContext('2d'); const z=+$('bgz').value, ox=+$('bgx').value, oy=+$('bgy').value;
+  const cover=Math.max(240/bgImg.width,296/bgImg.height)*z, dw=bgImg.width*cover, dh=bgImg.height*cover;
+  x.fillStyle='#000'; x.fillRect(0,0,240,296); x.drawImage(bgImg,(240-dw)/2+ox*(dw-240)/2,(296-dh)/2+oy*(dh-296)/2,dw,dh);
+  const t=$('bgthumb'); t.getContext('2d').drawImage(c,0,0,240,296,0,0,140,163);
+  const out=[]; for(const cv of [c,t]){ const d=cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data; for(let i=0;i<d.length;i+=4){ const r=d[i],g=d[i+1],b=d[i+2]; out.push((r&0xF8)|(g>>5), ((g&0x1C)<<3)|(b>>3)); } }
+  bgBin=Uint8Array.from(out); $('bginfo').textContent=`Ready: ${bgBin.length} bytes (expected 187720).`; $('bgsend').disabled=!wr;
+  // show the 16-bit-colour result on the preview itself
+  const id=x.getImageData(0,0,240,296), p=id.data; for(let i=0;i<p.length;i+=4){ p[i]&=0xF8; p[i+1]&=0xFC; p[i+2]&=0xF8; } x.putImageData(id,0,0);
+}
+$('bgfile').onchange=e=>{ const f=e.target.files[0]; if(!f) return; const im=new Image(); im.onload=()=>{ bgImg=im; drawBg(); }; im.src=URL.createObjectURL(f); };
+['bgz','bgx','bgy'].forEach(id=>$(id).oninput=drawBg);
+$('bgcancel').onclick=()=>{ bgCancel=true; };
+$('bgsend').onclick=async()=>{
+  if(!bgBin||bgBin.length!==187720){ log('photo not ready','bad'); return; }
+  if(!confirm('Send this photo to the watch as its background? It takes about 3 minutes. Do not move away or close the page. You can cancel and switch the face back with "Show this face".')) return;
+  bgCancel=false; $('bgsend').disabled=true; $('bgcancel').disabled=false;
+  try{
+    const n=bgBin.length, sz=[n>>>24&255,n>>>16&255,n>>>8&255,n&255];
+    const w=async f=>{ for(let i=0;i<f.length;i+=20) await wr.writeValueWithoutResponse(f.slice(i,i+20)); log('→ '+hex(f)); };
+    await w(raw(0x6E,sz)); await new Promise(r=>setTimeout(r,500));
+    const data=await svc.getCharacteristic(U('fee6')); const CH=180; let sent=0; $('bgprog').max=n; $('bgprog').value=0;
+    for(let i=0;i<n;i+=CH){ if(bgCancel){ log('cancelled by user at '+i+' of '+n,'warn'); return; } await data.writeValueWithoutResponse(bgBin.slice(i,i+CH)); sent=Math.min(n,i+CH); $('bgprog').value=sent; await new Promise(r=>setTimeout(r,150)); }
+    log(`sent ${sent} bytes`,'ok'); await new Promise(r=>setTimeout(r,500));
+    await w(raw(0x6E,[0,0,0,0])); await new Promise(r=>setTimeout(r,500)); await w(raw(0x29)); await new Promise(r=>setTimeout(r,300)); await w(raw(0x19,[1]));
+    log('done: look at the watch (face 1)','ok');
+  }catch(e){ log('upload failed: '+e.message,'bad'); }
+  finally{ $('bgsend').disabled=false; $('bgcancel').disabled=true; }
+};
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{ try{ await act[b.dataset.a](); }catch(e){ log(b.dataset.a+': '+e.message,'bad'); } });
+</script>
+</body>
+</html>
