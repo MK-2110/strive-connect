@@ -65,3 +65,6 @@ with Claude Code as an AI pair programmer.
 ## Credits
 Protocol knowledge comes from the open-source [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) (AGPL-3.0)
 and [DaFup](https://github.com/VicGuy/DaFup) (GPL-3.0) projects.
+
+## License
+Copyright (C) 2026 Mithun Kumar N. Licensed under the [GNU AGPL v3.0](LICENSE).
